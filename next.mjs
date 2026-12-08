@@ -93,7 +93,8 @@ export async function getMemberPass(overrides = {}) {
   const current = await memberPass(cfg, token);
   if (current.pass) return current.pass;
 
-  const secure = Boolean(store.get(cookieName(cfg, true)));
+  // The name the token came from; an empty https cookie doesn't count.
+  const secure = Boolean(store.get(cookieName(cfg, true))?.value);
   const name = cookieName(cfg, secure);
   const options = { httpOnly: true, secure, sameSite: 'lax', path: '/', maxAge: cfg.sessionTtl };
   // Renewing uses up the refresh token, so only where the new one can be kept.
