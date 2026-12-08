@@ -74,7 +74,9 @@ export function sandboxAuth(overrides = {}) {
     // The verified member, or null.
     async getSession(req) {
       const cookies = parseCookies(req);
-      const session = await readSession(cfg, cookies[cookieName(cfg, true)] ?? cookies[cookieName(cfg, false)]);
+      // An empty cookie is no cookie: a stale empty one under the https name
+      // must not hide the real session under the other.
+      const session = await readSession(cfg, cookies[cookieName(cfg, true)] || cookies[cookieName(cfg, false)] || null);
       // A session the member has since signed out of Sandbox is no session here.
       if (session && await revoked(cfg, session)) return null;
       return session;
