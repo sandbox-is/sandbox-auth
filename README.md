@@ -48,7 +48,7 @@ Install it from GitHub, pinned to a version tag. It isn't published to npm.
 ```json
 {
   "dependencies": {
-    "sandbox-auth": "git+https://github.com/sandbox-is/sandbox-auth.git#v0.8.5",
+    "sandbox-auth": "git+https://github.com/sandbox-is/sandbox-auth.git#v0.8.6",
     "jose": "^5"
   }
 }
@@ -221,7 +221,8 @@ Auth's own copy of name, email, phone and photo is taken when the member enters 
 In **Next.js**, protect pages with a proxy (what Next.js 15 and earlier called middleware; use `middleware.ts` there). The library has one ready to use. It runs on every request and:
 
 - lets public paths through (by default `/login` and `/api/auth`)
-- sends anyone without a session, or with one from before a Sandbox sign-out, to `/login`, remembering where they were going in `?next=`
+- sends anyone without a session to `/login`, remembering where they were going in `?next=`
+- when a session has ended (from before a Sandbox sign-out, or no longer valid), first checks quietly whether they're still signed in to Sandbox, and if so signs them straight back in ([below](#when-a-session-ends))
 - keeps the [member pass](#act-for-the-member-at-the-directory) fresh
 
 ```ts
@@ -234,9 +235,20 @@ export default (request: NextRequest) => sandboxProxy(request, { publicPaths: ["
 export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
 ```
 
-Pass `loginPath` if your login page isn't `/login`. To write your own proxy instead, the same steps are in `sandbox-auth/core`: `sessionToken`, `readSession`, `revoked`, `renewSession`, `needsPassUpgrade` and `startSignIn`.
+Pass `loginPath` if your login page isn't `/login`. To write your own proxy instead, the same steps are in `sandbox-auth/core`: `sessionToken`, `readSession`, `revoked`, `renewSession`, `needsPassUpgrade` and `startSignIn` (with `quiet: true` and the `QUIET_COOKIE` marker for the quiet check).
 
-On a plain **Node** server there's no separate step. Call `sandbox.getSession(req)` at the top of each protected handler — it runs the same sign-out check — and redirect when it returns `null`.
+On a plain **Node** server there's no separate step. Call `sandbox.getSession(req)` at the top of each protected handler — it runs the same sign-out check — and when it returns `null`, call `sandbox.resumeSignIn(req, res)` before redirecting to your login page. When that returns `true` it has sent the person on the quiet check, so stop there.
+
+### When a session ends
+
+A session in your app can end while the person is still signed in to Sandbox: they signed out of Sandbox in another browser, or your session secret changed. Rather than showing them your login page, where the button would let them straight back in anyway, the page check sends them through auth without showing anything:
+
+- If they're still signed in to Sandbox in this browser, they're signed straight back in and land on the page they asked for. It's two quick round trips through auth: one to sign them in, one to let the [member pass](#act-for-the-member-at-the-directory) renew.
+- If not, or auth needs to ask them something (a code, their consent, finishing their profile), they come back to your login page as before, with no error, and their ended session is cleared.
+
+It only happens for someone whose session cookie is still there, on page loads, and once every five minutes at most. Someone who never signed in, or who signed out of your app (which clears the cookie), sees your login page straight away.
+
+*Added in v0.8.6.*
 
 ---
 
@@ -328,9 +340,9 @@ When someone signs out of Sandbox, their session ends in every app, not just the
 
 **`sandbox-auth/proxy`** — `sandboxProxy(request, { publicPaths?, loginPath?, ...overrides })`: the whole page check for a Next.js proxy.
 
-**`sandbox-auth/node`** — `sandboxAuth(overrides?)` returns `{ cfg, handleCallback(req, res), getSession(req), getMemberPass(req, res), upgradePass(req, res), signOut(req, res) }`.
+**`sandbox-auth/node`** — `sandboxAuth(overrides?)` returns `{ cfg, handleCallback(req, res), getSession(req), getMemberPass(req, res), upgradePass(req, res), resumeSignIn(req, res), signOut(req, res) }`.
 
-**`sandbox-auth/core`** — the building blocks the adapters use, and what you reach for in the proxy: `resolveConfig`, `sessionToken`, `cookieName`, `readSession`, `revoked`, `completeSignIn`, `endSessionUrl`, `memberPass`, `renewSession`, `needsPassUpgrade`, `startSignIn`. `sessionToken(cookies)` reads the session cookie without needing any configuration.
+**`sandbox-auth/core`** — the building blocks the adapters use, and what you reach for in the proxy: `resolveConfig`, `sessionToken`, `cookieName`, `readSession`, `revoked`, `completeSignIn`, `endSessionUrl`, `memberPass`, `renewSession`, `needsPassUpgrade`, `startSignIn`, `QUIET_COOKIE`. `sessionToken(cookies)` reads the session cookie without needing any configuration.
 
 ---
 

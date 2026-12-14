@@ -2,7 +2,7 @@
 // is done.
 import {
   resolveConfig, completeSignIn, readSession, revoked, endSessionUrl, cookieName, memberPass,
-  needsPassUpgrade, startSignIn, UPGRADE_COOKIE,
+  needsPassUpgrade, startSignIn, UPGRADE_COOKIE, QUIET_COOKIE, QUIET_SECONDS,
 } from './core.mjs';
 
 function parseCookies(req) {
@@ -54,6 +54,36 @@ export function sandboxAuth(overrides = {}) {
         redirectUri: `${origin}${cfg.callbackPath}`,
       });
 
+      const sessionCookie = (token) => `${cookieName(cfg, secure)}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${cfg.sessionTtl}${secure ? '; Secure' : ''}`;
+
+      // A quiet sign-in that didn't work: not signed in to Sandbox here. On to
+      // where they were going, without the session that had ended.
+      if (result.error && result.quiet) {
+        res.statusCode = 302;
+        res.setHeader('set-cookie', [
+          `${cookieName(cfg, true)}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+          `${cookieName(cfg, false)}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`,
+          clearTx(secure),
+        ]);
+        res.setHeader('location', result.next);
+        res.end();
+        return;
+      }
+
+      // A quiet sign-in worked, but couldn't ask to stay signed in: keep the
+      // session it made and go once more through auth for that.
+      if (result.quiet && !result.error) {
+        const again = await startSignIn(cfg, { origin, next: result.next });
+        res.statusCode = 302;
+        res.setHeader('set-cookie', [
+          sessionCookie(result.token),
+          `${cfg.txCookie}=${again.tx}; Max-Age=600; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`,
+        ]);
+        res.setHeader('location', again.url);
+        res.end();
+        return;
+      }
+
       if (result.error) {
         res.statusCode = 400;
         res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -63,10 +93,7 @@ export function sandboxAuth(overrides = {}) {
       }
 
       res.statusCode = 302;
-      res.setHeader('set-cookie', [
-        `${cookieName(cfg, secure)}=${result.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${cfg.sessionTtl}${secure ? '; Secure' : ''}`,
-        clearTx(secure),
-      ]);
+      res.setHeader('set-cookie', [sessionCookie(result.token), clearTx(secure)]);
       res.setHeader('location', result.next);
       res.end();
     },
@@ -115,6 +142,34 @@ export function sandboxAuth(overrides = {}) {
       res.setHeader('set-cookie', [
         `${cfg.txCookie}=${tx}; Max-Age=600${flags}`,
         `${UPGRADE_COOKIE}=1; Max-Age=${cfg.sessionTtl}${flags}`,
+      ]);
+      res.setHeader('location', url);
+      res.end();
+      return true;
+    },
+
+    // A session that has ended — from before a Sandbox sign-out, or no longer
+    // valid — gets one quiet trip through auth, which signs the member straight
+    // back in if they are still signed in to Sandbox there. Call it where a
+    // page handler finds no session, before sending anyone to log in; when it
+    // returns true it has answered with a redirect, and the handler should
+    // stop there. Comes back to the same page either way.
+    async resumeSignIn(req, res) {
+      if (req.method !== 'GET' || !(req.headers.accept ?? '').includes('text/html')) return false;
+      const cookies = parseCookies(req);
+      if (cookies[QUIET_COOKIE]) return false;
+      const token = cookies[cookieName(cfg, true)] || cookies[cookieName(cfg, false)];
+      if (!token) return false;
+      const session = await readSession(cfg, token);
+      if (session && !(await revoked(cfg, session))) return false;
+      const origin = originOf(req);
+      const secure = origin.startsWith('https://');
+      const { url, tx } = await startSignIn(cfg, { origin, next: req.url, quiet: true });
+      const flags = `; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
+      res.statusCode = 302;
+      res.setHeader('set-cookie', [
+        `${cfg.txCookie}=${tx}; Max-Age=600${flags}`,
+        `${QUIET_COOKIE}=1; Max-Age=${QUIET_SECONDS}${flags}`,
       ]);
       res.setHeader('location', url);
       res.end();

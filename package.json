@@ -1,6 +1,6 @@
 {
   "name": "sandbox-auth",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "type": "module",
   "description": "Drop-in client for Sign in with Sandbox (auth.sandbox.is)",
   "exports": {

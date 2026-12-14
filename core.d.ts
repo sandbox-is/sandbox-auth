@@ -5,7 +5,7 @@ export function cookieName(cfg: unknown, secure: boolean): string;
 export function sessionToken(cookies: { get(name: string): string | { value: string } | undefined }, overrides?: SandboxConfig): string | null;
 export function readSession(cfg: unknown, token?: string): Promise<SandboxMember | null>;
 export function revoked(cfg: unknown, session?: SandboxMember | null): Promise<boolean>;
-export function completeSignIn(a: { cfg: unknown; query: Record<string,string>; cookies: Record<string,string>; redirectUri: string }): Promise<{ member?: SandboxMember; token?: string; next?: string; error?: string }>;
+export function completeSignIn(a: { cfg: unknown; query: Record<string,string>; cookies: Record<string,string>; redirectUri: string }): Promise<{ member?: SandboxMember; token?: string; next?: string; error?: string; quiet?: boolean }>;
 export function endSessionUrl(cfg: unknown, postLogout?: string): string;
 /** The member pass behind a session; renews it when `renew` is set, returning the new session token as `token`. */
 export function memberPass(cfg: unknown, token?: string, options?: { renew?: boolean }): Promise<{ pass: string | null; token?: string }>;
@@ -15,4 +15,7 @@ export const UPGRADE_COOKIE: string;
 /** Whether this valid session holds no refresh token, so its member pass can't renew. */
 export function needsPassUpgrade(cfg: unknown, token?: string): Promise<boolean>;
 /** A sign-in started on the server: where to send the browser, and the transaction cookie value. */
-export function startSignIn(cfg: unknown, options: { origin: string; next?: string }): Promise<{ url: string; tx: string }>;
+export function startSignIn(cfg: unknown, options: { origin: string; next?: string; quiet?: boolean }): Promise<{ url: string; tx: string }>;
+/** Set while a quiet sign-in is under way, so it is tried once. */
+export const QUIET_COOKIE: string;
+export const QUIET_SECONDS: number;
