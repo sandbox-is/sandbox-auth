@@ -4,15 +4,17 @@
 //   export default (request) => sandboxProxy(request);
 //   export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
 //
-// It lets public paths through, sends anyone without a session (or with one
-// from before a Sandbox sign-out) to the login page, keeps the member pass
-// fresh, and gives a session that can't renew its pass one trip through auth
-// to pick up a refresh token. Kept apart from sandbox-auth/next, which reads
+// It lets public paths through, sends anyone without a session to the login
+// page, keeps the member pass fresh, and gives a session that can't renew its
+// pass one trip through auth to pick up a refresh token. A session that has
+// ended — from before a Sandbox sign-out, or no longer valid — first gets a
+// quiet trip through auth, which signs the member straight back in if they are
+// still signed in to Sandbox, and comes back to the login page if not. Kept apart from sandbox-auth/next, which reads
 // next/headers — something a proxy can't do.
 import { NextResponse } from 'next/server';
 import {
   resolveConfig, readSession, revoked, sessionToken, renewSession, cookieName,
-  needsPassUpgrade, startSignIn, UPGRADE_COOKIE,
+  needsPassUpgrade, startSignIn, UPGRADE_COOKIE, QUIET_COOKIE, QUIET_SECONDS,
 } from './core.mjs';
 
 // A page someone is opening, as opposed to an API call, a React Server
@@ -41,13 +43,22 @@ export async function sandboxProxy(request, { publicPaths = ['/login', '/api/aut
     const session = await readSession(cfg, token);
     signedIn = session !== null && !(await revoked(cfg, session));
   }
+  const secure = request.nextUrl.protocol === 'https:';
+
   if (!signedIn) {
+    // A session that has ended, as opposed to none at all: once, on a page
+    // load, ask auth quietly before showing the button.
+    if (token && isPageLoad(request) && !request.cookies.get(QUIET_COOKIE)) {
+      const { url, tx } = await startSignIn(cfg, { origin: request.nextUrl.origin, next: pathname + search, quiet: true });
+      const response = NextResponse.redirect(url);
+      response.cookies.set(cfg.txCookie, tx, { path: '/', maxAge: 600, sameSite: 'lax', secure, httpOnly: true });
+      response.cookies.set(QUIET_COOKIE, '1', { path: '/', maxAge: QUIET_SECONDS, sameSite: 'lax', secure, httpOnly: true });
+      return response;
+    }
     const login = new URL(loginPath, request.url);
     login.searchParams.set('next', pathname + search);
     return NextResponse.redirect(login);
   }
-
-  const secure = request.nextUrl.protocol === 'https:';
 
   // Signed in before the member pass could renew: once, on a page load, a
   // quick trip through auth to pick up a refresh token.

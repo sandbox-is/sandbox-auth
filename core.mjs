@@ -88,9 +88,13 @@ export async function completeSignIn({ cfg, query, cookies, redirectUri }) {
   let tx;
   try { tx = JSON.parse(readTx(cookies[cfg.txCookie])); } catch { tx = null; }
   if (!tx || !tx.verifier) return { error: 'no_transaction' };
-  if (query.error) return { error: String(query.error) };
-  if (query.state !== tx.state) return { error: 'state_mismatch' };
-  if (!query.code) return { error: 'no_code' };
+  // A quiet sign-in that didn't work is not an error anyone needs to see: the
+  // member simply isn't signed in to Sandbox here. The adapters send them on to
+  // where they were going, which shows the button as usual.
+  const quiet = tx.quiet ? { quiet: true, next: safeNext(tx.next) } : {};
+  if (query.error) return { error: String(query.error), ...quiet };
+  if (query.state !== tx.state) return { error: 'state_mismatch', ...quiet };
+  if (!query.code) return { error: 'no_code', ...quiet };
 
   const headers = { 'content-type': 'application/x-www-form-urlencoded' };
   if (cfg.bypass) headers['x-vercel-protection-bypass'] = cfg.bypass;
@@ -106,7 +110,7 @@ export async function completeSignIn({ cfg, query, cookies, redirectUri }) {
     }).toString(),
   });
   const body = await res.json().catch(() => ({}));
-  if (!body.id_token) return { error: body.error || 'exchange_failed' };
+  if (!body.id_token) return { error: body.error || 'exchange_failed', ...quiet };
 
   let claims;
   try {
@@ -116,15 +120,15 @@ export async function completeSignIn({ cfg, query, cookies, redirectUri }) {
       { issuer: cfg.authOrigin, audience: cfg.clientId },
     ));
   } catch {
-    return { error: 'token_invalid' };
+    return { error: 'token_invalid', ...quiet };
   }
-  if (claims.nonce !== tx.nonce) return { error: 'nonce_mismatch' };
+  if (claims.nonce !== tx.nonce) return { error: 'nonce_mismatch', ...quiet };
 
   const member = withOptional({ sub: String(claims.sub), name: claims.name, email: claims.email }, claims);
   const now = Math.floor(Date.now() / 1000);
   const token = await signSession(cfg, member, passFrom(body), { iat: now, exp: now + cfg.sessionTtl });
 
-  return { member, token, next: safeNext(tx.next) };
+  return { member, token, next: safeNext(tx.next), ...(tx.quiet ? { quiet: true } : {}) };
 }
 
 // The member pass and what renews it, from a token response: an access token
@@ -317,8 +321,15 @@ export async function needsPassUpgrade(cfg, token) {
  * A sign-in started on the server: the address to send the browser to, and
  * the value of the transaction cookie (cfg.txCookie) the callback will read.
  * It asks to stay signed in, as the button does, and comes back to `next`.
+ *
+ * With `quiet`, auth is asked not to show anything: it signs the member
+ * straight back in if they are still signed in to Sandbox in this browser, and
+ * otherwise answers with an error instead of its login screen. A quiet
+ * sign-in can't ask to stay signed in — auth only grants that alongside its
+ * consent prompt — so the callback follows a successful one with an ordinary
+ * sign-in, which for a member already signed in is an instant round trip too.
  */
-export async function startSignIn(cfg, { origin, next = '/' }) {
+export async function startSignIn(cfg, { origin, next = '/', quiet = false }) {
   const verifier = random(32);
   const state = random(16);
   const nonce = random(16);
@@ -326,13 +337,20 @@ export async function startSignIn(cfg, { origin, next = '/' }) {
   url.search = new URLSearchParams({
     client_id: cfg.clientId,
     response_type: 'code',
-    scope: 'openid offline_access',
-    prompt: 'consent',
+    scope: quiet ? 'openid' : 'openid offline_access',
+    prompt: quiet ? 'none' : 'consent',
     redirect_uri: `${origin}${cfg.callbackPath}`,
     state,
     nonce,
     code_challenge: await s256(verifier),
     code_challenge_method: 'S256',
   }).toString();
-  return { url: url.href, tx: encodeURIComponent(JSON.stringify({ state, nonce, verifier, next: safeNext(next) })) };
+  const tx = { state, nonce, verifier, next: safeNext(next), ...(quiet ? { quiet: true } : {}) };
+  return { url: url.href, tx: encodeURIComponent(JSON.stringify(tx)) };
 }
+
+// Marks a quiet sign-in as tried, so a browser that comes back without a
+// session is sent to the login page rather than round again. Short-lived:
+// it only has to outlast the round trip.
+export const QUIET_COOKIE = 'sbx_quiet';
+export const QUIET_SECONDS = 300;

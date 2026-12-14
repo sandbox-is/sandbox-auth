@@ -7,6 +7,7 @@ import { NextResponse } from 'next/server';
 import { cookies as nextCookies } from 'next/headers';
 import {
   resolveConfig, completeSignIn, readSession, revoked, endSessionUrl, cookieName, sessionToken, memberPass,
+  startSignIn,
 } from './core.mjs';
 
 function cfgOnce(overrides) {
@@ -33,6 +34,18 @@ export function callback(overrides = {}) {
     const cookies = Object.fromEntries((request.cookies.getAll?.() ?? []).map((c) => [c.name, c.value]));
     const result = await completeSignIn({ cfg, query, cookies, redirectUri: `${origin}${cfg.callbackPath}` });
 
+    // A quiet sign-in that didn't work: not signed in to Sandbox here. On to
+    // where they were going, without the session that had ended, so the page
+    // check sends them to the login page with nothing to explain.
+    if (result.error && result.quiet) {
+      const res = NextResponse.redirect(new URL(result.next, origin));
+      for (const s of [true, false]) {
+        res.cookies.set(cookieName(cfg, s), '', { path: '/', maxAge: 0, httpOnly: true, secure: s, sameSite: 'lax' });
+      }
+      res.cookies.delete(cfg.txCookie);
+      return res;
+    }
+
     // Back to the sign-in page, saying why, so the app can tell the member and
     // the builder can tell what broke. access_denied is the member choosing
     // Cancel on auth's consent screen; the rest are listed in the README.
@@ -43,6 +56,19 @@ export function callback(overrides = {}) {
       res.cookies.delete(cfg.txCookie);
       return res;
     }
+    // A quiet sign-in worked, but couldn't ask to stay signed in. Keep the
+    // session it made and go once more through auth for that: the member is
+    // signed in there, so it is another instant round trip.
+    if (result.quiet) {
+      const again = await startSignIn(cfg, { origin, next: result.next });
+      const res = NextResponse.redirect(again.url);
+      res.cookies.set(cookieName(cfg, secure), result.token, {
+        httpOnly: true, secure, sameSite: 'lax', path: '/', maxAge: cfg.sessionTtl,
+      });
+      res.cookies.set(cfg.txCookie, again.tx, { path: '/', maxAge: 600, sameSite: 'lax', secure, httpOnly: true });
+      return res;
+    }
+
     const res = NextResponse.redirect(new URL(result.next, origin));
     res.cookies.set(cookieName(cfg, secure), result.token, {
       httpOnly: true, secure, sameSite: 'lax', path: '/', maxAge: cfg.sessionTtl,
